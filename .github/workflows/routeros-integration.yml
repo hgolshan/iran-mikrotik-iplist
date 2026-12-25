@@ -1,0 +1,38 @@
+name: RouterOS Integration Test
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: routeros-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: pip install -r requirements-test.txt
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Generate IP list
+        run: python generate.py
+
+      - name: Run RouterOS CHR integration test
+        run: python tests/routeros_integration.py

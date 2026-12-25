@@ -2,11 +2,15 @@ name: Update Iran IP List
 
 on:
   schedule:
-    - cron: "0 0 * * 5"   # Every Sunday at 00:00 UTC
+    - cron: "0 0 * * 5"   # Every Friday at 00:00 UTC
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: update-iran-ip-list
+  cancel-in-progress: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -25,7 +29,10 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install requests
+        run: pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
 
       - name: Generate IP list
         run: python generate.py
@@ -35,5 +42,9 @@ jobs:
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
           git add iran_ipv4.rsc
-          git commit -m "update iran ip list" || exit 0
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "update iran ip list"
           git push
