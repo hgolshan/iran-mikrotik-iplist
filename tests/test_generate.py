@@ -49,7 +49,7 @@ class FakeDatetime(datetime):
 class RepositoryContractTests(unittest.TestCase):
     def test_output_filename_matches_installer_workflow_and_readme(self):
         self.assertEqual(generate.OUTPUT, "iran_ipv4.rsc")
-        self.assertEqual(generate.LOCAL_LIST, "IR-LOCAL")
+        self.assertEqual(generate.LEGACY_LOCAL_LIST, "IR-LOCAL")
 
         installer = (ROOT / "install.rsc").read_text(encoding="utf-8")
         workflow = (ROOT / ".github" / "workflows" / "update.yml").read_text(
@@ -58,7 +58,8 @@ class RepositoryContractTests(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
 
         self.assertIn("check-certificate=yes-without-crl", readme)
-        self.assertIn("IR-LOCAL", readme)
+        self.assertIn("Iran GeoIP local", readme)
+        self.assertNotIn("| `IR-LOCAL` |", readme)
         self.assertIn("iran_ipv4.rsc", installer)
         self.assertIn("git add iran_ipv4.rsc", workflow)
         self.assertNotIn("|| exit 0", workflow)
@@ -134,7 +135,7 @@ class GeneratorUnitTests(unittest.TestCase):
             [str(n) for n in nets], ["10.0.0.0/8", "192.168.0.0/23"]
         )
 
-    def test_build_rsc_namespaces_lists_and_preserves_old_entries(self):
+    def test_build_rsc_uses_single_list_with_local_comment_and_legacy_cleanup(self):
         country_nets = generate.validate_ipv4(["2.144.0.0/14", "5.22.0.0/17"])
         local_nets = generate.validate_ipv4(generate.LOCAL_PREFIXES)
 
@@ -144,27 +145,36 @@ class GeneratorUnitTests(unittest.TestCase):
             'add list=IR-new address=2.144.0.0/14 comment="Iran GeoIP"', rsc
         )
         self.assertIn(
-            'add list=IR-LOCAL address=10.0.0.0/8 comment="Iran GeoIP local"', rsc
+            'add list=IR-new address=10.0.0.0/8 comment="Iran GeoIP local"', rsc
         )
+        self.assertNotIn("add list=IR-LOCAL", rsc)
         self.assertNotIn('remove [find list="LOCAL"]', rsc)
         self.assertIn('remove [find list="IR-LOCAL"]', rsc)
-        self.assertIn(':if ([:len [find list="IR"]] > 0) do={', rsc)
+        self.assertIn(":if ([:len [find list=\"IR\"]] > 0) do={", rsc)
         self.assertIn('set [find list="IR"] list="IR-old"', rsc)
         self.assertEqual(rsc.count('set [find list="IR-new"] list=IR'), 1)
         self.assertIn('remove [find list="IR-old"]', rsc)
+        self.assertIn("# Public Iranian Prefixes: 2", rsc)
+        self.assertIn("# Local/Private Prefixes: 6", rsc)
+        self.assertIn("# Total IR Prefixes: 8", rsc)
 
-        # The old list must only be removed after the new list is activated.
-        self.assertLess(
-            rsc.index('set [find list="IR-new"] list=IR'),
-            rsc.rindex('remove [find list="IR-old"]'),
-        )
+        # The old list must only be removed after the new list is activated,
+        # and the legacy separate local list only after that switch.
+        activated = rsc.index('set [find list="IR-new"] list=IR')
+        self.assertLess(activated, rsc.rindex('remove [find list="IR-old"]'))
+        self.assertLess(activated, rsc.index('remove [find list="IR-LOCAL"]'))
 
     def test_read_previous_prefix_count_supports_old_and_new_headers(self):
         with tempfile.TemporaryDirectory() as tmp:
             old_file = Path(tmp) / "old.rsc"
             old_file.write_text("# Total Prefixes: 1753\n", encoding="utf-8")
             new_file = Path(tmp) / "new.rsc"
-            new_file.write_text("# Total IR Prefixes: 1751\n", encoding="utf-8")
+            new_file.write_text(
+                "# Public Iranian Prefixes: 1751\n"
+                "# Local/Private Prefixes: 6\n"
+                "# Total IR Prefixes: 1757\n",
+                encoding="utf-8",
+            )
 
             self.assertEqual(generate.read_previous_prefix_count(old_file), 1753)
             self.assertEqual(generate.read_previous_prefix_count(new_file), 1751)
@@ -188,7 +198,9 @@ class GeneratorUnitTests(unittest.TestCase):
 
             prefixes = generate.read_previous_prefixes(path)
 
-        self.assertEqual(prefixes, {"2.57.3.0/24", "5.22.0.0/17"})
+        self.assertEqual(
+            prefixes, {"2.57.3.0/24", "5.22.0.0/17", "10.0.0.0/8"}
+        )
         self.assertIsNone(
             generate.read_previous_prefixes(Path(tmp) / "missing.rsc")
         )
@@ -436,11 +448,15 @@ class GeneratorMainTests(unittest.TestCase):
                 content,
             )
             self.assertIn(
-                'add list=IR-LOCAL address=10.0.0.0/8 comment="Iran GeoIP local"',
+                'add list=IR-new address=10.0.0.0/8 comment="Iran GeoIP local"',
                 content,
             )
+            self.assertNotIn("add list=IR-LOCAL", content)
             self.assertNotIn('remove [find list="LOCAL"]', content)
-            self.assertIn("# Total IR Prefixes: 2", content)
+            self.assertIn('remove [find list="IR-LOCAL"]', content)
+            self.assertIn("# Public Iranian Prefixes: 2", content)
+            self.assertIn("# Local/Private Prefixes: 6", content)
+            self.assertIn("# Total IR Prefixes: 8", content)
             self.assertIn("DB-IP IP to Country Lite", content)
             self.assertIn("IP Geolocation by DB-IP", content)
 
@@ -487,10 +503,11 @@ class GeneratorMainTests(unittest.TestCase):
             summary_text = summary.read_text(encoding="utf-8")
             self.assertIn("Source contribution summary:", printed)
             self.assertIn("DB-IP: 2 fetched", printed)
-            self.assertIn("+2 added, -1 removed, 1 unchanged", printed)
+            self.assertIn("Combined IR list: 9 IPv4 prefixes", printed)
+            self.assertIn("+8 added, -1 removed, 1 unchanged", printed)
             self.assertIn("Iran IPv4 GeoIP update", summary_text)
-            self.assertIn("+2 added, -1 removed, 1 unchanged", summary_text)
-            self.assertIn("# Total IR Prefixes: 3", output.read_text(encoding="utf-8"))
+            self.assertIn("+8 added, -1 removed, 1 unchanged", summary_text)
+            self.assertIn("# Total IR Prefixes: 9", output.read_text(encoding="utf-8"))
 
     def test_timestamp_preserved_when_prefixes_unchanged(self):
         sources = {

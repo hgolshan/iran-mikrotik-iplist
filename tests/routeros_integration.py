@@ -2,9 +2,10 @@
 """Disposable RouterOS CHR integration test for install.rsc and the updater.
 
 The test boots the official MikroTik CHR container image with QEMU, imports
-install.rsc from a local HTTPS server, and verifies the IR / IR-LOCAL address
-lists, the installed update script, the scheduler, and preservation of a
-user-defined LOCAL list entry.
+install.rsc from a local HTTPS server, and verifies the single IR address list
+(public and local/private entries with distinct comments), removal of the
+legacy IR-LOCAL list, the installed update script, the scheduler, and
+preservation of a user-defined LOCAL list entry.
 
 Requirements:
   - Docker (uses KVM when available and falls back to TCG)
@@ -516,42 +517,100 @@ def assert_fetch_finished(output, description):
 
 
 def parse_expected_prefixes(list_content):
-    ir_match = re.search(r"^# Total IR Prefixes: (\d+)$", list_content, re.MULTILINE)
+    total_match = re.search(
+        r"^# Total IR Prefixes: (\d+)$", list_content, re.MULTILINE
+    )
+    public_match = re.search(
+        r"^# Public Iranian Prefixes: (\d+)$", list_content, re.MULTILINE
+    )
     local_match = re.search(
-        r"^# Total IR-LOCAL Prefixes: (\d+)$", list_content, re.MULTILINE
+        r"^# Local/Private Prefixes: (\d+)$", list_content, re.MULTILINE
     )
     first_ir_match = re.search(
-        r"^add list=IR-new address=(\S+)", list_content, re.MULTILINE
+        r'^add list=IR-new address=(\S+) comment="Iran GeoIP"$',
+        list_content,
+        re.MULTILINE,
     )
     first_local_match = re.search(
-        r"^add list=IR-LOCAL address=(\S+)", list_content, re.MULTILINE
+        r'^add list=IR-new address=(\S+) comment="Iran GeoIP local"$',
+        list_content,
+        re.MULTILINE,
     )
-    if not (ir_match and local_match and first_ir_match and first_local_match):
+    if not (
+        total_match
+        and public_match
+        and local_match
+        and first_ir_match
+        and first_local_match
+    ):
         raise AssertionError("iran_ipv4.rsc is missing expected header or entries.")
+    total = int(total_match.group(1))
+    public_count = int(public_match.group(1))
+    local_count = int(local_match.group(1))
+    if total != public_count + local_count:
+        raise AssertionError(
+            f"Unexpected IR total {total} != {public_count} + {local_count}"
+        )
+    if "add list=IR-LOCAL" in list_content:
+        raise AssertionError("iran_ipv4.rsc must not add a separate IR-LOCAL list.")
     return (
-        int(ir_match.group(1)),
-        int(local_match.group(1)),
+        total,
+        public_count,
+        local_count,
         first_ir_match.group(1),
         first_local_match.group(1),
     )
 
 
-def validate_installed_state(console, expected_ir, expected_local, first_ir, first_local):
+def validate_installed_state(
+    console,
+    expected_ir,
+    expected_public,
+    expected_local,
+    first_ir,
+    first_local,
+):
     ir_count = int(
         query(console, "IRCOUNT", '[:len [/ip firewall address-list find list="IR"]]')
     )
-    local_count = int(
+    if ir_count != expected_ir:
+        raise AssertionError(f"IR count {ir_count} != expected {expected_ir}")
+
+    legacy_count = int(
         query(
             console,
-            "LOCALCOUNT",
+            "LEGACYCOUNT",
             '[:len [/ip firewall address-list find list="IR-LOCAL"]]',
         )
     )
-    if ir_count != expected_ir:
-        raise AssertionError(f"IR count {ir_count} != expected {expected_ir}")
-    if local_count != expected_local:
+    if legacy_count != 0:
         raise AssertionError(
-            f"IR-LOCAL count {local_count} != expected {expected_local}"
+            f"Legacy IR-LOCAL list still has {legacy_count} entries."
+        )
+
+    public_comment_count = int(
+        query(
+            console,
+            "PUBLICCOMMENTCOUNT",
+            '[:len [/ip firewall address-list find where list="IR" '
+            'comment="Iran GeoIP"]]',
+        )
+    )
+    local_comment_count = int(
+        query(
+            console,
+            "LOCALCOMMENTCOUNT",
+            '[:len [/ip firewall address-list find where list="IR" '
+            'comment="Iran GeoIP local"]]',
+        )
+    )
+    if public_comment_count != expected_public:
+        raise AssertionError(
+            f"Public IR comment count {public_comment_count} != {expected_public}"
+        )
+    if local_comment_count != expected_local:
+        raise AssertionError(
+            f"Local IR comment count {local_comment_count} != {expected_local}"
         )
 
     first_ir_present = query(
@@ -562,11 +621,10 @@ def validate_installed_state(console, expected_ir, expected_local, first_ir, fir
     first_local_present = query(
         console,
         "LOCALFIRST",
-        '[:len [/ip firewall address-list find list="IR-LOCAL" '
-        f'address="{first_local}"]]',
+        f'[:len [/ip firewall address-list find list="IR" address="{first_local}"]]',
     )
     if first_ir_present != "1" or first_local_present != "1":
-        raise AssertionError("Expected first IR / IR-LOCAL prefix was not found.")
+        raise AssertionError("Expected public/local entries were not found in IR.")
 
     sentinel = query(
         console,
@@ -626,9 +684,13 @@ def run_integration():
         raise AssertionError("install.rsc not found.")
 
     list_content = list_path.read_text(encoding="utf-8")
-    expected_ir, expected_local, first_ir, first_local = parse_expected_prefixes(
-        list_content
-    )
+    (
+        expected_ir,
+        expected_public,
+        expected_local,
+        first_ir,
+        first_local,
+    ) = parse_expected_prefixes(list_content)
     installer = installer_path.read_text(encoding="utf-8")
     if installer.count(UPSTREAM_LIST_URL) != 2:
         raise AssertionError(
@@ -708,6 +770,11 @@ def run_integration():
             "/ip firewall address-list add list=LOCAL "
             f'address={SENTINEL_LOCAL} comment="integration sentinel"'
         )
+        # Simulate a router upgraded from the older two-list layout.
+        console.run(
+            "/ip firewall address-list add list=IR-LOCAL "
+            f'address={STALE_LOCAL} comment="legacy local entry"'
+        )
 
         log("Fetching and importing install.rsc over HTTPS ...")
         output = console.run(
@@ -717,11 +784,18 @@ def run_integration():
         assert_fetch_finished(output, "install.rsc fetch")
         console.run("/import install_test.rsc")
         validate_installed_state(
-            console, expected_ir, expected_local, first_ir, first_local
+            console,
+            expected_ir,
+            expected_public,
+            expected_local,
+            first_ir,
+            first_local,
         )
         log(
-            f"Installer verified: IR={expected_ir}, IR-LOCAL={expected_local}, "
-            "LOCAL sentinel preserved, script and scheduler installed."
+            f"Installer verified: IR={expected_ir} "
+            f"({expected_public} public + {expected_local} local), "
+            "legacy IR-LOCAL removed, LOCAL sentinel preserved, "
+            "script and scheduler installed."
         )
 
         log("Testing installed iran-iplist-update script ...")
@@ -731,14 +805,19 @@ def run_integration():
         )
         console.run(
             "/ip firewall address-list add list=IR-LOCAL "
-            f'address={STALE_LOCAL} comment="stale local entry"'
+            f'address={STALE_LOCAL} comment="stale legacy local entry"'
         )
         console.run(
             "/system script run iran-iplist-update",
             timeout=max(COMMAND_TIMEOUT, 90),
         )
         validate_installed_state(
-            console, expected_ir, expected_local, first_ir, first_local
+            console,
+            expected_ir,
+            expected_public,
+            expected_local,
+            first_ir,
+            first_local,
         )
         stale_ir = query(
             console,
@@ -746,14 +825,8 @@ def run_integration():
             '[:len [/ip firewall address-list find list="IR" '
             f'address="{STALE_IR}"]]',
         )
-        stale_local = query(
-            console,
-            "STALELOCAL",
-            '[:len [/ip firewall address-list find list="IR-LOCAL" '
-            f'address="{STALE_LOCAL}"]]',
-        )
-        if stale_ir != "0" or stale_local != "0":
-            raise AssertionError("Stale IR / IR-LOCAL entries were not removed.")
+        if stale_ir != "0":
+            raise AssertionError("Stale IR entry was not removed.")
         log_count = int(
             query(
                 console,
@@ -785,7 +858,12 @@ def run_integration():
         log("Re-running installer to verify idempotent refresh ...")
         console.run("/import install_test.rsc", timeout=max(COMMAND_TIMEOUT, 90))
         validate_installed_state(
-            console, expected_ir, expected_local, first_ir, first_local
+            console,
+            expected_ir,
+            expected_public,
+            expected_local,
+            first_ir,
+            first_local,
         )
         log("Installer re-run verified: still one script and one scheduler.")
         log(

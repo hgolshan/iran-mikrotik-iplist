@@ -7,7 +7,7 @@ It is based on:
 - RIPE NCC Country Resource List
 - IPDeny Aggregated Country List
 - DB-IP IP to Country Lite (attribution required, see below)
-- RFC1918 private networks, CGNAT, loopback, and link-local ranges (separate list)
+- RFC1918 private networks, CGNAT, loopback, and link-local ranges included in the same `IR` list
 - Automatic weekly updates via GitHub Actions
 
 ---
@@ -34,7 +34,7 @@ The installer is safe to run again: it refreshes the address lists, the update s
 - 🇮🇷 Iran public IPv4 ranges (RIPE + IPDeny + DB-IP)
 - 🔄 Auto weekly updates (scheduler checks every 7 days)
 - 🧠 Duplicate removal + CIDR aggregation
-- 🏠 Local/private ranges in a separate `IR-LOCAL` list
+- 🏠 Local/private ranges included in `IR` with a distinct `Iran GeoIP local` comment
 - 🔐 Certificate validation enabled for all downloads
 - 📊 Per-source contribution and added/removed prefix reporting
 - ⚡ MikroTik-ready `.rsc` format
@@ -45,12 +45,11 @@ The installer is safe to run again: it refreshes the address lists, the update s
 
 | List | Contents |
 | --- | --- |
-| `IR` | Public Iranian IPv4 prefixes |
-| `IR-LOCAL` | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16` |
+| `IR` | Public Iranian IPv4 prefixes (`Iran GeoIP`) plus `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16` (`Iran GeoIP local`) |
 
-The `LOCAL` list is not used or modified, so an existing user-defined `LOCAL` list is safe.
+Everything is kept in the single `IR` list, so existing firewall rules that reference `IR` need no changes. The `LOCAL` list is not used or modified, so an existing user-defined `LOCAL` list is safe.
 
-For policy routing that should match both public Iranian traffic and local/private destinations, reference both lists, for example `dst-address-list=IR` and `dst-address-list=IR-LOCAL`.
+Older versions created a separate `IR-LOCAL` list. Importing the current `iran_ipv4.rsc` moves those ranges into `IR` and removes `IR-LOCAL` automatically.
 
 ---
 
@@ -87,7 +86,7 @@ The generator downloads the current month's DB-IP Lite CSV, falling back to the 
 3. The generator prints a source-contribution summary and added/removed prefixes compared with the previous file. On GitHub Actions this summary is also written to the job step summary.
 4. `iran_ipv4.rsc` is written atomically. If only the timestamp would change, the existing file and timestamp are kept, so the workflow does not create empty weekly commits.
 5. The workflow commits and pushes the updated file when it changes.
-6. On the router, the `Update-IR-IP` scheduler runs the `iran-iplist-update` script every 7 days from its start date and imports the latest list.
+6. On the router, the `Update-IR-IP` scheduler runs the `iran-iplist-update` script every 7 days from its start date and imports the latest single `IR` list.
 
 ### Manual update on the router
 
@@ -108,9 +107,10 @@ The generator downloads the current month's DB-IP Lite CSV, falling back to the 
 /system scheduler remove [find where name="Update-IR-IP"]
 /system script remove [find where name="iran-iplist-update"]
 /ip firewall address-list remove [find list="IR"]
-/ip firewall address-list remove [find list="IR-LOCAL"]
 /file remove iran_ipv4.rsc
 ```
+
+If an older installation still has a separate `IR-LOCAL` list, the current list import removes it automatically.
 
 ---
 
@@ -123,7 +123,7 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
 
-The integration test boots a disposable MikroTik CHR VM, imports `install.rsc` over HTTPS using a temporary test CA, runs the installed update script, and verifies the `IR` / `IR-LOCAL` lists, the scheduler/script, and that a user-defined `LOCAL` entry is preserved. It requires Docker and the test dependency:
+The integration test boots a disposable MikroTik CHR VM, imports `install.rsc` over HTTPS using a temporary test CA, runs the installed update script, and verifies the single `IR` list (including local ranges and their comments), removal of the legacy `IR-LOCAL` list, the scheduler/script, and that a user-defined `LOCAL` entry is preserved. It requires Docker and the test dependency:
 
 ```bash
 python -m pip install -r requirements-test.txt
